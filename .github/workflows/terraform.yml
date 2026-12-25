@@ -22,17 +22,15 @@ defaults:
 env:
   TF_IN_AUTOMATION: 'true'
   TF_INPUT: 'false'
+  TERRAFORM_VERSION: '1.11.4'
   AWS_REGION: ap-south-1
 
 jobs:
-  terraform:
+  fmt:
+    name: Terraform fmt
     if: github.repository_id == '1511686023' && github.actor_id == '118449978'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      id-token: write
-
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,11 +38,26 @@ jobs:
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
-          terraform_version: 1.11.4
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
 
       - name: Check formatting
         run: terraform fmt -check -recursive -diff
+
+  validate:
+    name: Terraform validate
+    needs: fmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
 
       - name: Initialize for local checks
         run: terraform init -backend=false -lockfile=readonly
@@ -54,6 +67,24 @@ jobs:
 
       - name: Test with mock providers
         run: terraform test
+
+  plan:
+    name: Terraform plan
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
 
       - name: Assume the AWS plan role
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
@@ -66,19 +97,49 @@ jobs:
       - name: Initialize the S3 backend
         run: terraform init -lockfile=readonly
 
-      - name: Plan
-        run: terraform plan -lock-timeout=5m -out="$RUNNER_TEMP/storefront.tfplan"
+      - name: Preview changes
+        run: terraform plan -no-color -lock-timeout=5m | awk '/^Plan:|^No changes\./'
+
+  apply:
+    name: Terraform apply
+    needs: plan
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
 
       - name: Assume the AWS deployment role
-        if: github.ref == 'refs/heads/main'
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           aws-region: ${{ env.AWS_REGION }}
           role-to-assume: ${{ vars.AWS_TERRAFORM_APPLY_ROLE_ARN }}
           role-session-name: tf-apply-${{ github.run_id }}
           mask-aws-account-id: true
-          unset-current-credentials: true
 
-      - name: Apply the saved plan
-        if: github.ref == 'refs/heads/main'
-        run: terraform apply -lock-timeout=5m "$RUNNER_TEMP/storefront.tfplan"
+      - name: Initialize the S3 backend
+        run: terraform init -lockfile=readonly
+
+      - name: Save the current deployment plan
+        run: |
+          umask 077
+          terraform plan -no-color -lock-timeout=5m -out="$RUNNER_TEMP/storefront.tfplan" | awk '/^Plan:|^No changes\./'
+
+      - name: Apply only the current main commit
+        run: |
+          main_sha="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo 'This run no longer targets the current main commit.' >&2
+            exit 1
+          fi
+          terraform apply -no-color -lock-timeout=5m "$RUNNER_TEMP/storefront.tfplan" | awk '/^Apply complete!|^No changes\./'

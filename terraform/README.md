@@ -55,7 +55,7 @@ The [workflow](../.github/workflows/terraform.yml) runs on owner pushes to this 
 | Push branch | Operations |
 | --- | --- |
 | `feature/**` or `feature-*` | Check formatting, validate, run mocked tests and plan |
-| `main` | Same checks, then apply the saved plan in the same job |
+| `main` | Same checks, then run a separate apply job |
 
 Run `terraform output github_role_arns` with the configured AWS profile. In GitHub **Settings → Secrets and variables → Actions → Variables**, set the following repository variables.
 
@@ -66,4 +66,6 @@ Run `terraform output github_role_arns` with the configured AWS profile. In GitH
 
 The plan role can read storefront configuration and state. Its only writes are for the state lock. The apply role can update the storefront resources and write the state. Neither role can administer IAM or configure the backend bucket. The Pricing Plan Manager API requires account-level subscription creation permission. The workflow has no paid-plan approval or subscription update permission.
 
-Review changes to the workflow and Terraform before merging. Pushing to `main` deploys the planned changes automatically. An authorized operator manages changes to the GitHub roles separately with Terraform.
+Formatting and validation run without AWS credentials. The plan job previews changes under the plan role. On `main`, the apply job generates a fresh plan and checks that the commit is still the branch tip before applying that file. The preview can differ from the deployment plan if state changes between jobs. Plan files stay on the runner and the public logs show only change counts and errors.
+
+Pushing to `main` deploys automatically. An authorized operator manages changes to the GitHub roles separately with Terraform.
