@@ -1,0 +1,84 @@
+name: Terraform
+
+on:
+  push:
+    branches:
+      - main
+      - 'feature/**'
+      - 'feature-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+    working-directory: terraform
+
+env:
+  TF_IN_AUTOMATION: 'true'
+  TF_INPUT: 'false'
+  AWS_REGION: ap-south-1
+
+jobs:
+  terraform:
+    if: github.repository_id == '1511686023' && github.actor_id == '118449978'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.11.4
+          terraform_wrapper: false
+
+      - name: Check formatting
+        run: terraform fmt -check -recursive -diff
+
+      - name: Initialize for local checks
+        run: terraform init -backend=false -lockfile=readonly
+
+      - name: Validate
+        run: terraform validate
+
+      - name: Test with mock providers
+        run: terraform test
+
+      - name: Assume the AWS plan role
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_TERRAFORM_PLAN_ROLE_ARN }}
+          role-session-name: tf-plan-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      - name: Initialize the S3 backend
+        run: terraform init -lockfile=readonly
+
+      - name: Plan
+        run: terraform plan -lock-timeout=5m -out="$RUNNER_TEMP/storefront.tfplan"
+
+      - name: Assume the AWS deployment role
+        if: github.ref == 'refs/heads/main'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_TERRAFORM_APPLY_ROLE_ARN }}
+          role-session-name: tf-apply-${{ github.run_id }}
+          mask-aws-account-id: true
+          unset-current-credentials: true
+
+      - name: Apply the saved plan
+        if: github.ref == 'refs/heads/main'
+        run: terraform apply -lock-timeout=5m "$RUNNER_TEMP/storefront.tfplan"

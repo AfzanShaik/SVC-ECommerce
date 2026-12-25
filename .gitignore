@@ -1,1 +1,13 @@
 .aws/
+.local/
+
+# Local Terraform data and plans. Keep .terraform.lock.hcl in Git.
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+!/terraform/terraform.tfvars
+crash.log
+crash.*.log
